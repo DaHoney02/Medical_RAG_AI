@@ -1,25 +1,13 @@
 import mysql.connector  #MYSQL官方python连接驱动
 from config import *  #读取MYSQL账号、库名等配置
-from loguru import logger
 from mysql.connector.pooling import MySQLConnectionPool
-from contextlib import contextmanager
 
-from config import (
-    MYSQL_HOST,
-    MYSQL_PORT,
-    MYSQL_USER,
-    MYSQL_PASSWORD,
-    MYSQL_DB,
-)
-
-from loguru import logger
 
 """
 1.本地需要有MYSQL---二维表---字段 类型
 2.连接数据库---函数/模块(实现数据库的增删改查)
 """
 
-from mysql.connector.pooling import MySQLConnectionPool
 from contextlib import contextmanager
 
 from config import (
@@ -31,7 +19,6 @@ from config import (
 )
 
 from loguru import logger
-
 
 class MySQLDB:
 
@@ -160,6 +147,40 @@ class MySQLDB:
         except Exception:
             logger.exception(
                 f"MySQL 删除知识库失败：{kb_id}"
+            )
+            return False
+
+    def get_documents_by_kb(self, kb_id):
+        """查询指定知识库下的文档记录。"""
+
+        with self.get_cursor() as (_, cursor):
+            cursor.execute(
+                """
+                SELECT id, filename, upload_time
+                FROM documents
+                WHERE kb_id = %s
+                ORDER BY upload_time DESC
+                """,
+                (kb_id,)
+            )
+
+            return cursor.fetchall()
+
+    def delete_document(self, doc_id):
+        """删除指定文档的 MySQL 元数据。"""
+
+        try:
+            with self.get_cursor() as (_, cursor):
+                cursor.execute(
+                    "DELETE FROM documents WHERE id = %s",
+                    (doc_id,)
+                )
+
+                return cursor.rowcount > 0
+
+        except Exception:
+            logger.exception(
+                f"删除文档记录失败：{doc_id}"
             )
             return False
 

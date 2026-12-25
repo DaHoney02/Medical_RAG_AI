@@ -59,12 +59,27 @@ MYSQL_PASSWORD = get_required_env("MYSQL_PASSWORD")
 MYSQL_DB = get_required_env("MYSQL_DB")
 
 
+
 # =========================
 # RAG 配置
 # =========================
 
-MEMORY_WINDOW = 6
-CACHE_TTL = 3600
+MEMORY_WINDOW = int(
+    os.getenv("MEMORY_WINDOW", "6")
+)
 
-CHUNK_SIZE = 1000
-CHUNK_OVERLAP = 200
+CACHE_TTL = int(
+    os.getenv("CACHE_TTL", "3600")
+)
+
+CHUNK_SIZE = int(
+    os.getenv("CHUNK_SIZE", "1000")
+)
+
+CHUNK_OVERLAP = int(
+    os.getenv("CHUNK_OVERLAP", "200")
+)
+
+RETRIEVAL_TOP_K = int(
+    os.getenv("RETRIEVAL_TOP_K", "8")
+)

@@ -3,7 +3,7 @@
 #实际使用时可以根据自己的实际情况调整
 ALI_TONGYI_API_KEY_SYSVAR_NAME = "DASHSCOPE_API_KEY"
 ALI_TONGYI_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-ALI_TONGYI_MAX_MODEL = "qwen4-max"
+ALI_TONGYI_MAX_MODEL = "qwen-mt-flash"
 ALI_TONGYI_DEEPSEEK_R1 = "deepseek-r1"
 ALI_TONGYI_DEEPSEEK_V3 = "deepseek-v3"
 ALI_TONGYI_REASONER_MODEL = "qvq-max-latest"

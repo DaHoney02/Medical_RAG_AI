@@ -1,112 +1,136 @@
-# app.py
-import gradio as gr
+import os
 import uuid
-from vector_store import vector_store
+
+import gradio as gr
+from loguru import logger
+
 from document_loader import processor
 from rag_chain import rag_chain
 from mysql_db import mysql
-from loguru import logger
+from chat_manager import chat_manager
+from vector_store import vector_store
+from knowledge_service import knowledge_service
+
 
 # ---------- 知识库操作 ----------
 
-def upload_file(kb_name, file):
 
-    if not kb_name:
-        return "请先选择或输入知识库名称"
+def upload_file(kb_name, file):
+    """上传一些文档，失败时执行步长操作。"""
+
+    if not kb_name or not kb_name.strip():
+        return "请选择或输入知识库名称"
 
     if file is None:
-        return "请选择文件"
+        return "请选择需要上传的医学文档"
 
-    original_filename = (
-        file.orig_name
-        if hasattr(file, "orig_name")
-        else file.name
-    )
+    original_filename = os.path.basename(str(file))
+
+    kb_id=None
+    doc_id=str(uuid.uuid4())
+    chunk_ids=[]
+    is_new_kb=False
 
     try:
-        # 1. 先解析文档
-        docs = processor.load_file(
+        # 1.文件解析
+        docs=processor.load_file(
             file.name,
             original_filename
         )
-
         if not docs:
             return "文件解析失败或内容为空"
 
-        # 2. 查询知识库
-        kbs = mysql.get_all_kb()
-
-        kb_id = next(
-            (kid for kid, name in kbs if name == kb_name),
+        # 2.查询知识库
+        kbs=mysql.get_all_kb()
+        kb_id=next(
+            (
+                kid for kid,name in kbs if name==kb_name
+            ),
             None
         )
 
-        # 3. 不存在则创建
+        # 3.不存在则创建
         if not kb_id:
-            kb_id = str(uuid.uuid4())
-            mysql.insert_kb(kb_id, kb_name)
+            kb_id=str(uuid.uuid4())
+            kb_result=mysql.insert_kb(
+                kb_id,kb_name
+            )
+            if not kb_result:
+                raise RuntimeError("知识库创建失败")
 
-        # 4. 写入 Chroma
-        count = vector_store.add_documents(
-            kb_id,
-            docs
+            is_new_kb=True
+        # 4.向量入库
+        chunk_ids=vector_store.add_documents(
+            kb_id, docs, doc_id
         )
-
-        if not count:
-            return "向量入库失败，请检查文档和 Embedding 服务"
-
-        # 5. 立即清除旧检索器缓存
-        rag_chain.inval_ret_cacha(kb_id)
-
-        # 6. 保存 MySQL 文档记录
-        mysql.insert_doc(
-            str(uuid.uuid4()),
-            kb_id,
-            original_filename
-        )
-
+        if not chunk_ids:
+            raise RuntimeError("向量入库失败")
+        # 5.保存文档元数据
+        doc_result=mysql.insert_doc(doc_id,kb_id,original_filename)
+        if not doc_result:
+            raise RuntimeError("文档元数据保存失败")
+        # 6.清理旧检索器缓存
+        rag_chain.inval_ret_cache(kb_id)
         logger.info(
-            f"文档上传成功：{original_filename}，"
-            f"知识库：{kb_name}，片段数：{count}"
+            f"文档上传成功：{original_filename},"
+            f"知识库：{kb_name},"
+            f"片段数：{len(chunk_ids)}"
         )
-
         return (
-            f"上传成功，共 {count} 个片段，"
+            f"上传成功，共{len(chunk_ids)}个片段,"
             f"知识库：{kb_name}"
         )
 
-    except Exception:
+
+    except Exception as e:
         logger.exception("文档上传失败")
-        return "文档上传失败，请检查后台日志"
+
+        #7.补偿操作：删除本次新增的向量  【跨存储系统的补偿机制】
+        if kb_id and chunk_ids:
+            try:
+                 vector_store.delete_documents(kb_id,chunk_ids)
+            except Exception:
+                logger.exception("本次新增向量数据回滚失败")
+        #2.若知识库是本次新建，清理整个知识库
+        if kb_id and is_new_kb:
+            try:
+                vector_store.delete_kb(kb_id)
+            except Exception:
+                logger.exception("新增知识库向量集合清理失败")
+
+            try:
+                mysql.delete_kb(kb_id)
+            except Exception:
+                logger.exception("新增知识库数据库记录清理失败")
+        #3.清理存在的旧检索器缓存
+        if kb_id:
+            try:
+                rag_chain.inval_ret_cache(kb_id)
+            except Exception:
+                logger.exception("上传失败后的枷锁器缓存清理失败")
+        return (
+            "文件上传失败，系统已尝试滚滚本次操作。"
+            "请检查后天体质确认数据状态"
+        )
+
 
 def delete_kb(kb_name):
-    """删除选中的知识库（数据库 + 向量库）"""
+    """Gradio 知识库删除回调。"""
+
     if not kb_name:
-        return "请先选择要删除的知识库"
-    kbs = mysql.get_all_kb()
-    kb_id = None
-    for kid, name in kbs:
-        if name == kb_name:
-            kb_id = kid
-            break
-    if not kb_id:
-        return "知识库不存在，请刷新后重试"
+        return "请先选择需要删除的知识库"
 
-    # 1.删除Chroma
-    vector_dele=vector_store.delete_kb(kb_id)
-    if not vector_dele:
-        return "向量库删除失败，未继续删除数据库记录"
+    try:
+        knowledge_service.delete_knowledge_base(
+            kb_name
+        )
 
-    # 2.删除MYSQL
-    mysql_dele=mysql.delete_kb(kb_id)
-    if not mysql_dele:
-        return  "MYSQL删除失败，请检查并执行数据补偿"
+        return f"知识库已删除：{kb_name}"
 
-    # 3.清除检查器缓存
-    rag_chain.inval_ret_cacha(kb_id)
+    except Exception as e:
+        logger.exception("知识库删除失败")
+        return f"删除失败：{str(e)}"
 
-    logger.info(f"已删除知识库：{kb_name} (id={kb_id})")
-    return f"已删除知识库：{kb_name}"
 
 
 def get_kb_list():
@@ -117,13 +141,16 @@ def get_kb_list():
 
 
 # ---------- 对话逻辑 ----------
-def chat_response(kb_name, message, history,session_id):
+def chat_response(kb_name, message, history, session_id):
     """
     医学问答回调
     session_id:当前Gradio会话独立ID
     """
-    if not message:
-        return history
+    if not session_id:
+        session_id=str(uuid.uuid4())
+    if not message or not message.strip():
+        yield history or []
+        return
 
     if history is None:
         history = []
@@ -146,8 +173,9 @@ def chat_response(kb_name, message, history,session_id):
 
     full_answer = ""
     try:
+        scoped_session_id=f"{kb_id}:{session_id}"
         # 调用带引用的方法
-        resp_gen, citations = rag_chain.chat_with_citations(kb_id, session_id, message)
+        resp_gen, citations = rag_chain.chat_with_citations(kb_id, scoped_session_id, message)
         # 流式输出
         for chunk in resp_gen:
             full_answer += str(chunk)
@@ -158,9 +186,20 @@ def chat_response(kb_name, message, history,session_id):
         if citations:
             ref_text = "\n\n---\n**参考来源：**\n"
             for i, cit in enumerate(citations, 1):
-                page=cit.get("page")
-                page_info = f" 第{page}页" if page else ""
-                ref_text += f"\n{i}. **{cit['source']}**{page_info}\n   > {cit['content']}\n"
+                source = cit.get("source", "未知来源")
+                content = cit.get("content", "")
+                page = cit.get("page")
+
+                page_info = (
+                    f" 第{page}页"
+                    if page is not None
+                    else ""
+                )
+
+                ref_text += (
+                    f"\n{i}. **{source}**{page_info}\n"
+                    f"   > {content}\n"
+                )
             # 将引用追加到答案末尾
             history[-1]["content"] = full_answer + ref_text
             yield history
@@ -172,6 +211,63 @@ def chat_response(kb_name, message, history,session_id):
         logger.exception("医学问答执行失败")
         history[-1]["content"] = "当前问答服务暂时出现异常，请稍后重试"
         yield history
+
+def delete_kb_callback(kb_name):
+
+    if not kb_name:
+        return (
+            "请先选择需要删除的知识库",
+            gr.update(choices=get_kb_list())
+        )
+
+    try:
+        knowledge_service.delete_knowledge_base(kb_name)
+
+        return (
+            f"知识库已删除：{kb_name}",
+            gr.update(
+                choices=get_kb_list(),
+                value=None
+            )
+        )
+
+    except Exception as e:
+        logger.exception("知识库删除失败")
+
+        return (
+            f"删除失败：{str(e)}",
+            gr.update(
+                choices=get_kb_list(),
+                value=kb_name
+            )
+        )
+
+def clear_chat(kb_name,session_id):
+    """同时清空前端聊天记录和 Redis 历史。"""
+    if not kb_name and not session_id:
+        return []
+
+    kds=mysql.get_all_kb()
+    kb_id=next(
+        (
+            kid for kid,name in kds if name == kb_name
+        ),
+        None
+    )
+    if not kb_id:
+        return []
+
+    sched_session_id=f"{kb_id}:{session_id}"
+
+    try:
+        chat_manager.clear_history(sched_session_id)
+        logger.info(f"聊天记录已清空:{sched_session_id}")
+        return []
+
+    except Exception:
+        logger.exception("Redis 历史清理失败")
+        raise gr.Error("Redis 历史清理失败，请稍后重试")
+
 
 # ---------- Gradio 界面 ----------
 with gr.Blocks(title="临床指南与药品说明书智能问答助手") as demo:
@@ -188,14 +284,14 @@ with gr.Blocks(title="临床指南与药品说明书智能问答助手") as demo
                 interactive=True,
                 allow_custom_value=True  # 允许手动输入
             )
-            file_upload = gr.File(label="上传医学文档", file_types=[".pdf", ".txt", ".docx"])
+            file_upload = gr.File(label="上传医学文档", file_types=[".pdf", ".txt", ".docx"],type="filepath")
             upload_btn = gr.Button("上传医学文档")
             delete_btn = gr.Button("删除知识库", variant="stop")
             refresh_btn = gr.Button("刷新知识库列表")
             result_msg = gr.Textbox(label="操作结果", interactive=False, lines=3)
 
         with gr.Column(scale=3):
-            chatbot = gr.Chatbot(height=600)
+            chatbot = gr.Chatbot(height=600,type="messages")
             msg = gr.Textbox(label="医学问题咨询", placeholder="例如：该药品的适应症、用法用量及禁忌症有哪些？")
             clear_btn = gr.Button("清空对话")
 
@@ -210,12 +306,9 @@ with gr.Blocks(title="临床指南与药品说明书智能问答助手") as demo
     )
 
     delete_btn.click(
-        delete_kb,
+        delete_kb_callback,
         inputs=kb_select,
-        outputs=result_msg
-    ).then(
-        lambda: gr.update(choices=get_kb_list()),
-        outputs=kb_select
+        outputs=[result_msg,kb_select]
     )
 
     refresh_btn.click(
@@ -231,7 +324,12 @@ with gr.Blocks(title="临床指南与药品说明书智能问答助手") as demo
         lambda: "", None, msg
     )
 
-    clear_btn.click(lambda: [], None, chatbot, queue=False)
+    clear_btn.click(
+        clear_chat,
+        inputs=[kb_select,session_state],
+        outputs=[chatbot],
+        queue=False
+    )
 
     # 页面加载时自动刷新知识库列表
     demo.load(

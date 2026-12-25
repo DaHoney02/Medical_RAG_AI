@@ -1,40 +1,54 @@
 
-from langchain_core.runnables.history import RunnableWithMessageHistory
-from langchain_community.chat_message_histories import RedisChatMessageHistory
+from langchain_core.runnables.history import (
+    RunnableWithMessageHistory
+)
+from langchain_community.chat_message_histories import (
+    RedisChatMessageHistory
+)
 
-from config import REDIS_URL, MEMORY_WINDOW
+from config import REDIS_URL
+from loguru import logger
 
 
 class ChatManager:
+    """Redis 多轮对话历史管理。"""
 
     def __init__(self):
-        self.memory_k = MEMORY_WINDOW
+        self.ttl = 86400 * 7
 
     def get_history(self, session_id: str):
-        """
-        根据 Session ID 获取 Redis 历史消息。
-        """
+        """根据 Session ID 获取独立的 Redis 历史。"""
 
         if not session_id:
             raise ValueError("Session ID 不能为空")
 
-        # RedisChatMessageHistory 持久化对话历史
         return RedisChatMessageHistory(
             session_id=session_id,
             url=REDIS_URL,
-            ttl=86400 * 7
+            ttl=self.ttl
         )
 
     def wrap_chain(self, chain):
-        """
-        为 LCEL 链增加多轮对话能力。
-        """
-        # 将历史消息接入LCEL链
+        """为 LCEL 链增加 Redis 对话历史能力。"""
+
         return RunnableWithMessageHistory(
             chain,
             self.get_history,
             input_messages_key="input",
             history_messages_key="chat_history",
+        )
+
+    def clear_history(self, session_id: str):
+        """清除指定会话的 Redis 历史。"""
+
+        if not session_id:
+            raise ValueError("Session ID 不能为空")
+
+        history = self.get_history(session_id)
+        history.clear()
+
+        logger.info(
+            f"已清除 Redis 会话历史：{session_id}"
         )
 
 
